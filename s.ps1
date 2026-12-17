@@ -1,5 +1,6 @@
 # StudentPC - configure Windows Shared PC for temporary guest sessions.
-$scriptVersion = "1.0.2"
+$scriptVersion = "1.0.3"
+Write-Host "Student PC Setup v$scriptVersion" -ForegroundColor Cyan
 # Requests elevation, then performs configuration as SYSTEM and records detailed diagnostics.
 
 $ErrorActionPreference = "Stop"
@@ -105,11 +106,20 @@ try {
         catch {
             # Another run or Windows provisioning may have created it between lookup and creation.
             Write-Log "Create returned: $($_.Exception.Message). Checking whether the instance now exists."
-            $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
+            $instances = @(Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -ErrorAction Stop)
+            $config = $instances |
                 Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
                 Select-Object -First 1
+            if (-not $config -and $instances.Count -eq 1) {
+                # Some Windows builds expose the singleton with normalized key values.
+                $config = $instances[0]
+                Write-Log "Using the only existing MDM_SharedPC instance; reported keys: ParentID='$($config.ParentID)', InstanceID='$($config.InstanceID)'."
+            }
+            if (-not $config -and $_.Exception.Message -match "already exists|resource.*exist") {
+                throw "Windows reports that SharedPC already exists, but WMI cannot read the existing instance. Check MDM_SharedPC provider access. Original error: $($_.Exception.Message)"
+            }
             if (-not $config) { throw }
-            Write-Log "Existing SharedPC instance found after create race; continuing."
+            Write-Log "Existing SharedPC instance found after create returned already-exists; continuing."
         }
     } else {
         Write-Log "Existing SharedPC instance found; reusing it."
