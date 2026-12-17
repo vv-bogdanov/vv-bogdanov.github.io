@@ -10,6 +10,7 @@ project:
     - assets/slava-avatar-136.jpg
     - assets/slava-avatar-272.jpg
     - assets/slava-avatar-408.jpg
+    - s.ps1
 
 website:
   title: "Viacheslav Bogdanov"
