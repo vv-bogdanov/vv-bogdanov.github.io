@@ -36,7 +36,7 @@ function Write-Failure {
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
-    exit
+    return
 }
 
 if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne "S-1-5-18") {
@@ -64,15 +64,20 @@ if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne "S-1-5-18"
         Write-Host ""
         if ($result) { Write-Host $result }
         Write-Host "Log file: $log"
-        if (-not $finished -or $result -notmatch "(?m)^SUCCESS:") { exit 1 }
-        exit 0
+        if (-not $finished -or $result -notmatch "(?m)^SUCCESS:") {
+            Read-Host "Настройка не прошла. Нажми Enter для закрытия"
+            return
+        }
+        Read-Host "Проверка завершена. Нажми Enter для возврата в PowerShell"
+        return
     }
     catch {
         Write-Failure $_
         Write-Host (Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) -ForegroundColor Red
         Write-Host "Log file: $log"
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-        exit 1
+        Read-Host "Ошибка настройки. Нажми Enter для возврата в PowerShell"
+        return
     }
 }
 
@@ -109,7 +114,20 @@ try {
     Set-CimInstance -CimInstance $config | Out-Null
     Write-Log "Shared PC mode setting applied."
 
-    "SUCCESS: Shared PC configured. Restart Windows." | Add-Content -LiteralPath $log -Encoding UTF8
+    Write-Log "Verifying all SharedPC settings by reading them back."
+    $verified = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Filter $filter
+    if (-not $verified) { throw "Verification failed: SharedPC instance not found." }
+    $checks = @(
+        @{ Name = "AccountModel"; Expected = 0; Actual = $verified.AccountModel },
+        @{ Name = "DeletionPolicy"; Expected = 0; Actual = $verified.DeletionPolicy },
+        @{ Name = "EnableAccountManager"; Expected = $true; Actual = [bool]$verified.EnableAccountManager },
+        @{ Name = "EnableSharedPCMode"; Expected = $true; Actual = [bool]$verified.EnableSharedPCMode }
+    )
+    foreach ($check in $checks) {
+        Write-Log "VERIFY $($check.Name): actual=$($check.Actual), expected=$($check.Expected)"
+        if ($check.Actual -ne $check.Expected) { throw "Verification failed for $($check.Name): expected $($check.Expected), got $($check.Actual)." }
+    }
+    "SUCCESS: All SharedPC settings verified. Restart Windows." | Add-Content -LiteralPath $log -Encoding UTF8
 }
 catch {
     Write-Failure $_
