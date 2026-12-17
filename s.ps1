@@ -1,4 +1,5 @@
 # StudentPC - configure Windows Shared PC for temporary guest sessions.
+$scriptVersion = "1.0.2"
 # Requests elevation, then performs configuration as SYSTEM and records detailed diagnostics.
 
 $ErrorActionPreference = "Stop"
@@ -42,7 +43,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne "S-1-5-18") {
     Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
     try {
-        Write-Log "Starting setup. Windows: $([Environment]::OSVersion.VersionString)"
+        Write-Log "Starting setup. Script version: $scriptVersion. Windows: $([Environment]::OSVersion.VersionString)"
         Write-Log "Creating temporary scheduled task to run configuration as SYSTEM."
         $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
         $system = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
@@ -87,15 +88,31 @@ try {
     $filter = "ParentID='./Vendor/MSFT/Policy/Config' and InstanceID='SharedPC'"
 
     Write-Log "Connecting to WMI namespace: $namespace"
-    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Filter $filter
+    # Enumerate instances and match keys locally to avoid missing an existing instance due to WMI filter quirks.
+    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
+        Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
+        Select-Object -First 1
+
     if (-not $config) {
         Write-Log "SharedPC instance not found; creating it."
-        $config = New-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Property @{
-            ParentID = "./Vendor/MSFT/Policy/Config"
-            InstanceID = "SharedPC"
+        try {
+            $config = New-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Property @{
+                ParentID = "./Vendor/MSFT/Policy/Config"
+                InstanceID = "SharedPC"
+            } -ErrorAction Stop
+            Write-Log "SharedPC instance created."
+        }
+        catch {
+            # Another run or Windows provisioning may have created it between lookup and creation.
+            Write-Log "Create returned: $($_.Exception.Message). Checking whether the instance now exists."
+            $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
+                Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
+                Select-Object -First 1
+            if (-not $config) { throw }
+            Write-Log "Existing SharedPC instance found after create race; continuing."
         }
     } else {
-        Write-Log "Existing SharedPC instance found."
+        Write-Log "Existing SharedPC instance found; reusing it."
     }
 
     Write-Log "Setting AccountModel=0, DeletionPolicy=0, EnableAccountManager=True."
@@ -106,7 +123,9 @@ try {
     Write-Log "Base SharedPC settings applied."
 
     Write-Log "Reading SharedPC instance again."
-    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Filter $filter
+    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
+        Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
+        Select-Object -First 1
     if (-not $config) { throw "MDM_SharedPC instance disappeared after updating base settings." }
 
     Write-Log "Setting EnableSharedPCMode=True."
@@ -115,7 +134,9 @@ try {
     Write-Log "Shared PC mode setting applied."
 
     Write-Log "Verifying all SharedPC settings by reading them back."
-    $verified = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Filter $filter
+    $verified = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
+        Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
+        Select-Object -First 1
     if (-not $verified) { throw "Verification failed: SharedPC instance not found." }
     $checks = @(
         @{ Name = "AccountModel"; Expected = 0; Actual = $verified.AccountModel },
