@@ -20,6 +20,7 @@ page-layout: full
 <main class="setup-page">
   <section class="setup-card">
     <h1>Student PC Setup</h1>
+    <p><strong>GitHub version: v1.0.2</strong></p>
     <p>Открой PowerShell <strong>от имени администратора</strong>, нажми кнопку ниже, затем вставь скопированную команду и нажми Enter.</p>
     <pre class="setup-command" id="setup-command">Set-ExecutionPolicy Bypass -Scope Process -Force; iex(irm https://vv-bogdanov.github.io/s.ps1)</pre>
     <button class="setup-button" id="copy-command" type="button">Скопировать команду</button>
