@@ -1,4 +1,117 @@
-$p="$env:TEMP\StudentPC.ps1"
-$u="https://raw.githubusercontent.com/vv-bogdanov/vv-bogdanov.github.io/main/StudentPC.ps1"
-Invoke-WebRequest $u -OutFile $p
-& $p
+# StudentPC - configure Windows Shared PC for temporary guest sessions.
+# Requests elevation, then performs configuration as SYSTEM and records detailed diagnostics.
+
+$ErrorActionPreference = "Stop"
+$scriptPath = $PSCommandPath
+if (-not $scriptPath) {
+    $scriptPath = Join-Path $env:TEMP "StudentPC-setup.ps1"
+    Set-Content -LiteralPath $scriptPath -Value $MyInvocation.MyCommand.Definition -Encoding UTF8
+}
+$log = Join-Path $env:ProgramData "StudentPC-setup.log"
+$taskName = "StudentPC-Setup"
+
+function Write-Log {
+    param([string]$Message)
+    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff')  $Message"
+    Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+}
+
+function Write-Failure {
+    param($ErrorRecord)
+    Write-Log "ERROR: $($ErrorRecord.Exception.Message)"
+    Write-Log "Exception type: $($ErrorRecord.Exception.GetType().FullName)"
+    Write-Log "HRESULT: $($ErrorRecord.Exception.HResult) (0x$('{0:X8}' -f $ErrorRecord.Exception.HResult))"
+    Write-Log "Category: $($ErrorRecord.CategoryInfo)"
+    Write-Log "At: $($ErrorRecord.InvocationInfo.PositionMessage)"
+    if ($ErrorRecord.Exception.InnerException) {
+        Write-Log "Inner exception: $($ErrorRecord.Exception.InnerException.ToString())"
+    }
+    Write-Log "Full exception:"
+    foreach ($line in ($ErrorRecord.ToString() -split "`r?`n")) {
+        Write-Log "  $line"
+    }
+    Add-Content -LiteralPath $log -Value "ERROR: Setup failed. See details above." -Encoding UTF8
+}
+
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+    exit
+}
+
+if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne "S-1-5-18") {
+    Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+    try {
+        Write-Log "Starting setup. Windows: $([Environment]::OSVersion.VersionString)"
+        Write-Log "Creating temporary scheduled task to run configuration as SYSTEM."
+        $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+        $system = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $taskName -Action $action -Principal $system -Force | Out-Null
+        Start-ScheduledTask -TaskName $taskName
+        $finished = $false
+        for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 1
+            if (Test-Path -LiteralPath $log) {
+                $result = Get-Content -LiteralPath $log -Raw
+                if ($result -match "(?m)^(SUCCESS|ERROR):") { $finished = $true; break }
+            }
+        }
+        if (-not $finished) {
+            Write-Log "ERROR: Timed out waiting for SYSTEM task after 90 seconds."
+            $result = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+        }
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        Write-Host ""
+        if ($result) { Write-Host $result }
+        Write-Host "Log file: $log"
+        if (-not $finished -or $result -notmatch "(?m)^SUCCESS:") { exit 1 }
+        exit 0
+    }
+    catch {
+        Write-Failure $_
+        Write-Host (Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) -ForegroundColor Red
+        Write-Host "Log file: $log"
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        exit 1
+    }
+}
+
+try {
+    Write-Log "Running as SYSTEM."
+    $namespace = "root\cimv2\mdm\dmmap"
+    $filter = "ParentID='./Vendor/MSFT/Policy/Config' and InstanceID='SharedPC'"
+
+    Write-Log "Connecting to WMI namespace: $namespace"
+    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Filter $filter
+    if (-not $config) {
+        Write-Log "SharedPC instance not found; creating it."
+        $config = New-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Property @{
+            ParentID = "./Vendor/MSFT/Policy/Config"
+            InstanceID = "SharedPC"
+        }
+    } else {
+        Write-Log "Existing SharedPC instance found."
+    }
+
+    Write-Log "Setting AccountModel=0, DeletionPolicy=0, EnableAccountManager=True."
+    $config.AccountModel = 0
+    $config.DeletionPolicy = 0
+    $config.EnableAccountManager = $true
+    Set-CimInstance -CimInstance $config | Out-Null
+    Write-Log "Base SharedPC settings applied."
+
+    Write-Log "Reading SharedPC instance again."
+    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -Filter $filter
+    if (-not $config) { throw "MDM_SharedPC instance disappeared after updating base settings." }
+
+    Write-Log "Setting EnableSharedPCMode=True."
+    $config.EnableSharedPCMode = $true
+    Set-CimInstance -CimInstance $config | Out-Null
+    Write-Log "Shared PC mode setting applied."
+
+    "SUCCESS: Shared PC configured. Restart Windows." | Add-Content -LiteralPath $log -Encoding UTF8
+}
+catch {
+    Write-Failure $_
+    exit 1
+}
