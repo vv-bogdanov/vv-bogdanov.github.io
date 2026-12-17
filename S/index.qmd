@@ -24,6 +24,8 @@ page-layout: full
     <pre class="setup-command" id="setup-command">Set-ExecutionPolicy Bypass -Scope Process -Force; iex(irm https://vv-bogdanov.github.io/s.ps1)</pre>
     <button class="setup-button" id="copy-command" type="button">Скопировать команду</button>
     <p class="setup-note" id="copy-status" aria-live="polite">Команда временно разрешает запуск скриптов только в текущем окне PowerShell и запускает установщик с сайта.</p>
+    <p><strong>После запуска:</strong> скрипт сам перечитает настройки Windows и проверит все четыре значения. При успехе покажет <code>SUCCESS</code> и попросит перезагрузить компьютер. При ошибке выведет подробности и оставит окно открытым.</p>
+    <p class="setup-note">Журнал: <code>C:\\ProgramData\\StudentPC-setup.log</code></p>
   </section>
 </main>
 
