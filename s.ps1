@@ -1,5 +1,5 @@
 # StudentPC - configure Windows Shared PC for temporary guest sessions.
-$scriptVersion = "1.0.5"
+$scriptVersion = "1.0.6"
 Write-Host "Student PC Setup v$scriptVersion" -ForegroundColor Cyan
 # Requests elevation, then performs configuration as SYSTEM and records detailed diagnostics.
 
@@ -135,6 +135,12 @@ try {
         if ($property) { Write-Log "Before update $propertyName = '$($property.Value)' (type: $($property.CimType))" }
         else { Write-Log "Before update: property '$propertyName' is missing from the instance." }
     }
+    # Set the desired SharedPC policy values before committing the instance.
+    $config.AccountModel = 0
+    $config.DeletionPolicy = 0
+    $config.EnableAccountManager = $true
+    $config.EnableSharedPCMode = $true
+
     try {
         $updated = Set-CimInstance -CimInstance $config -ErrorAction Stop
         Write-Log "Set-CimInstance completed. Waiting for provider read-back."
