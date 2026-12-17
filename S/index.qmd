@@ -1,0 +1,46 @@
+---
+title: "Student PC Setup"
+page-layout: full
+---
+
+```{=html}
+<style>
+#quarto-header, #title-block-header, footer.footer { display: none !important; }
+#quarto-content, main.content { max-width: 100% !important; margin: 0 !important; padding: 0 !important; }
+.setup-page { min-height: 85vh; display: grid; place-items: center; padding: 2rem 1rem; }
+.setup-card { width: min(100%, 560px); padding: 2rem; border: 1px solid var(--border-color); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
+.setup-card h1 { font-size: clamp(1.8rem, 6vw, 2.5rem); margin: 0 0 .5rem; }
+.setup-card p { color: var(--muted-color); }
+.setup-command { overflow-wrap: anywhere; padding: 1rem; border-radius: 8px; background: var(--soft-bg); color: var(--text-color); font: .9rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.setup-button { width: 100%; min-height: 3rem; border: 0; border-radius: 8px; background: var(--link-color); color: white; font: inherit; font-weight: 700; cursor: pointer; }
+.setup-button:hover { filter: brightness(.92); }
+.setup-note { font-size: .88rem; margin-top: 1rem; }
+</style>
+
+<main class="setup-page">
+  <section class="setup-card">
+    <h1>Student PC Setup</h1>
+    <p>Открой PowerShell <strong>от имени администратора</strong>, нажми кнопку ниже, затем вставь скопированную команду и нажми Enter.</p>
+    <pre class="setup-command" id="setup-command">Set-ExecutionPolicy Bypass -Scope Process -Force; iex(irm https://vv-bogdanov.github.io/s.ps1)</pre>
+    <button class="setup-button" id="copy-command" type="button">Скопировать команду</button>
+    <p class="setup-note" id="copy-status" aria-live="polite">Команда временно разрешает запуск скриптов только в текущем окне PowerShell и запускает установщик с сайта.</p>
+  </section>
+</main>
+
+<script>
+(() => {
+  const button = document.getElementById("copy-command");
+  const command = document.getElementById("setup-command").textContent.trim();
+  const status = document.getElementById("copy-status");
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      button.textContent = "Скопировано";
+      status.textContent = "Теперь вставь команду в окно PowerShell и нажми Enter.";
+    } catch {
+      status.textContent = "Не удалось скопировать автоматически. Выдели команду выше и скопируй вручную.";
+    }
+  });
+})();
+</script>
+```
