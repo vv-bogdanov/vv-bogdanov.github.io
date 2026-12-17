@@ -1,5 +1,5 @@
 # StudentPC - configure Windows Shared PC for temporary guest sessions.
-$scriptVersion = "1.0.3"
+$scriptVersion = "1.0.4"
 Write-Host "Student PC Setup v$scriptVersion" -ForegroundColor Cyan
 # Requests elevation, then performs configuration as SYSTEM and records detailed diagnostics.
 
@@ -105,7 +105,8 @@ try {
         }
         catch {
             # Another run or Windows provisioning may have created it between lookup and creation.
-            Write-Log "Create returned: $($_.Exception.Message). Checking whether the instance now exists."
+            $createError = $_
+            Write-Log "Create returned: $($createError.Exception.Message). Checking whether the instance now exists."
             $instances = @(Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -ErrorAction Stop)
             $config = $instances |
                 Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
@@ -115,8 +116,8 @@ try {
                 $config = $instances[0]
                 Write-Log "Using the only existing MDM_SharedPC instance; reported keys: ParentID='$($config.ParentID)', InstanceID='$($config.InstanceID)'."
             }
-            if (-not $config -and $_.Exception.Message -match "already exists|resource.*exist") {
-                throw "Windows reports that SharedPC already exists, but WMI cannot read the existing instance. Check MDM_SharedPC provider access. Original error: $($_.Exception.Message)"
+            if (-not $config -and $createError.Exception.Message -match "already exists|resource.*exist") {
+                throw "Windows reports that SharedPC already exists, but WMI cannot read the existing instance. Check MDM_SharedPC provider access. Original error: $($createError.Exception.Message)"
             }
             if (-not $config) { throw }
             Write-Log "Existing SharedPC instance found after create returned already-exists; continuing."
@@ -125,29 +126,36 @@ try {
         Write-Log "Existing SharedPC instance found; reusing it."
     }
 
-    Write-Log "Setting AccountModel=0, DeletionPolicy=0, EnableAccountManager=True."
+    Write-Log "Applying all SharedPC settings in one update."
     $config.AccountModel = 0
     $config.DeletionPolicy = 0
     $config.EnableAccountManager = $true
-    Set-CimInstance -CimInstance $config | Out-Null
-    Write-Log "Base SharedPC settings applied."
-
-    Write-Log "Reading SharedPC instance again."
-    $config = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
-        Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
-        Select-Object -First 1
-    if (-not $config) { throw "MDM_SharedPC instance disappeared after updating base settings." }
-
-    Write-Log "Setting EnableSharedPCMode=True."
     $config.EnableSharedPCMode = $true
-    Set-CimInstance -CimInstance $config | Out-Null
-    Write-Log "Shared PC mode setting applied."
+    $updated = Set-CimInstance -CimInstance $config -ErrorAction Stop
+    Write-Log "Set-CimInstance completed. Waiting for provider read-back."
 
-    Write-Log "Verifying all SharedPC settings by reading them back."
-    $verified = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC |
-        Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
-        Select-Object -First 1
-    if (-not $verified) { throw "Verification failed: SharedPC instance not found." }
+    $verified = $null
+    for ($attempt = 1; $attempt -le 30; $attempt++) {
+        $instances = @(Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -ErrorAction Stop)
+        $verified = $instances |
+            Where-Object { $_.ParentID -eq "./Vendor/MSFT/Policy/Config" -and $_.InstanceID -eq "SharedPC" } |
+            Select-Object -First 1
+        if (-not $verified -and $instances.Count -eq 1) {
+            $verified = $instances[0]
+            Write-Log "Read-back: using sole provider instance; ParentID='$($verified.ParentID)', InstanceID='$($verified.InstanceID)'."
+        }
+        if ($verified) {
+            if ($verified.AccountModel -eq 0 -and $verified.DeletionPolicy -eq 0 -and
+                [bool]$verified.EnableAccountManager -and [bool]$verified.EnableSharedPCMode) { break }
+        }
+        Start-Sleep -Seconds 1
+    }
+
+    if (-not $verified) {
+        $keys = ($instances | ForEach-Object { "ParentID='$($_.ParentID)', InstanceID='$($_.InstanceID)'" }) -join "; "
+        throw "Verification failed: MDM_SharedPC was not returned after update. Provider instances: $($instances.Count). Keys: $keys"
+    }
+
     $checks = @(
         @{ Name = "AccountModel"; Expected = 0; Actual = $verified.AccountModel },
         @{ Name = "DeletionPolicy"; Expected = 0; Actual = $verified.DeletionPolicy },
