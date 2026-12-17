@@ -1,5 +1,5 @@
 # StudentPC - configure Windows Shared PC for temporary guest sessions.
-$scriptVersion = "1.0.4"
+$scriptVersion = "1.0.5"
 Write-Host "Student PC Setup v$scriptVersion" -ForegroundColor Cyan
 # Requests elevation, then performs configuration as SYSTEM and records detailed diagnostics.
 
@@ -127,12 +127,46 @@ try {
     }
 
     Write-Log "Applying all SharedPC settings in one update."
-    $config.AccountModel = 0
-    $config.DeletionPolicy = 0
-    $config.EnableAccountManager = $true
-    $config.EnableSharedPCMode = $true
-    $updated = Set-CimInstance -CimInstance $config -ErrorAction Stop
-    Write-Log "Set-CimInstance completed. Waiting for provider read-back."
+    Write-Log "OS details: $((Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, OSArchitecture | Format-List | Out-String).Trim())"
+    Write-Log "Current identity: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+    Write-Log "Target instance keys: ParentID='$($config.ParentID)', InstanceID='$($config.InstanceID)'"
+    foreach ($propertyName in @("AccountModel", "DeletionPolicy", "EnableAccountManager", "EnableSharedPCMode")) {
+        $property = $config.CimInstanceProperties[$propertyName]
+        if ($property) { Write-Log "Before update $propertyName = '$($property.Value)' (type: $($property.CimType))" }
+        else { Write-Log "Before update: property '$propertyName' is missing from the instance." }
+    }
+    try {
+        $updated = Set-CimInstance -CimInstance $config -ErrorAction Stop
+        Write-Log "Set-CimInstance completed. Waiting for provider read-back."
+    }
+    catch {
+        $setError = $_
+        Write-Log "Set-CimInstance failed. Collecting extended diagnostics."
+        Write-Log "ErrorRecord details: $($setError | Format-List * -Force | Out-String)"
+        $exception = $setError.Exception
+        $depth = 0
+        while ($exception -and $depth -lt 6) {
+            Write-Log "Exception[$depth]: $($exception.GetType().FullName)"
+            Write-Log "Exception[$depth] message: $($exception.Message)"
+            Write-Log "Exception[$depth] HRESULT: $($exception.HResult) (0x$('{0:X8}' -f $exception.HResult))"
+            Write-Log "Exception[$depth] full: $($exception.ToString())"
+            if ($exception.ErrorData) {
+                Write-Log "Exception[$depth] ErrorData: $($exception.ErrorData | Format-List * -Force | Out-String)"
+            }
+            if ($exception.StatusCode) { Write-Log "Exception[$depth] StatusCode: $($exception.StatusCode)" }
+            if ($exception.NativeErrorCode) { Write-Log "Exception[$depth] NativeErrorCode: $($exception.NativeErrorCode)" }
+            $exception = $exception.InnerException
+            $depth++
+        }
+        try {
+            $fresh = Get-CimInstance -Namespace $namespace -ClassName MDM_SharedPC -ErrorAction Stop
+            Write-Log "Provider state after failed update: $($fresh | Format-List * -Force | Out-String)"
+        }
+        catch {
+            Write-Log "Provider read after failed update also failed: $($_.Exception.ToString())"
+        }
+        throw
+    }
 
     $verified = $null
     for ($attempt = 1; $attempt -le 30; $attempt++) {
