@@ -26,7 +26,7 @@ function Write-Failure {
     foreach ($line in ($ErrorRecord.ToString() -split "`r?`n")) {
         Write-Log "  $line"
     }
-    Write-Log "ERROR: Setup failed. See details above."
+    Add-Content -LiteralPath $log -Value "ERROR: Setup failed. See details above." -Encoding UTF8
 }
 
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
